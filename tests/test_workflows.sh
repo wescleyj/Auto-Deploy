@@ -41,7 +41,36 @@ assert stack_wc["secrets"]["VPS_HOST"]["required"] is True, "deploy-stack.yml VP
 assert stack_wc["secrets"]["VPS_SSH_KEY"]["required"] is True, "deploy-stack.yml VPS_SSH_KEY must be required"
 print("PASS: .github/workflows/deploy-stack.yml valid")
 
-# 2. Security scan: no hardcoded IPv4 addresses or private keys outside tests/
+# 2. Validate templates
+tpl_app = load_yaml("templates/app/.github/workflows/deploy.yml")
+assert tpl_app["jobs"]["deploy"]["uses"] == "wescleyj/Auto-Deploy/.github/workflows/deploy-app.yml@main"
+assert tpl_app["jobs"]["deploy"]["secrets"] == "inherit"
+print("PASS: templates/app/.github/workflows/deploy.yml valid")
+
+tpl_stack = load_yaml("templates/stack/.github/workflows/deploy.yml")
+assert tpl_stack["jobs"]["deploy"]["uses"] == "wescleyj/Auto-Deploy/.github/workflows/deploy-stack.yml@main"
+assert tpl_stack["jobs"]["deploy"]["with"]["exclude_services"] == "portifolio"
+assert tpl_stack["jobs"]["deploy"]["secrets"] == "inherit"
+tpl_stack_on = tpl_stack.get(True) or tpl_stack.get("on")
+assert "force_service" in tpl_stack_on["workflow_dispatch"]["inputs"]
+print("PASS: templates/stack/.github/workflows/deploy.yml valid")
+
+tpl_compose = load_yaml("templates/app/docker-compose.yml")
+assert tpl_compose["networks"]["caddy-network"]["external"] is True
+for svc_name, svc_cfg in tpl_compose["services"].items():
+    assert "ports" not in svc_cfg, f"Template service {svc_name} must not expose host ports"
+print("PASS: templates/app/docker-compose.yml valid")
+
+assert os.path.isfile(os.path.join(root, "templates/app/.env.example")), "Missing templates/app/.env.example"
+caddy_df_path = os.path.join(root, "templates/caddy-docker-proxy/Dockerfile")
+assert os.path.isfile(caddy_df_path), "Missing templates/caddy-docker-proxy/Dockerfile"
+with open(caddy_df_path, "r", encoding="utf-8") as f:
+    caddy_df = f.read()
+for mod in ("caddy-docker-proxy", "caddy-dns/cloudflare", "caddy-crowdsec-bouncer"):
+    assert mod in caddy_df, f"Missing module {mod} in templates/caddy-docker-proxy/Dockerfile"
+print("PASS: templates/app/.env.example and templates/caddy-docker-proxy/Dockerfile valid")
+
+# 3. Security scan: no hardcoded IPv4 addresses or private keys outside tests/
 ipv4_re = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 privkey_re = re.compile(r"BEGIN [A-Z ]*PRIVATE KEY")
 for dirpath, dirnames, filenames in os.walk(root):

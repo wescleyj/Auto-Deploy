@@ -1,0 +1,21 @@
+name: Deploy Stack
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      force_service:
+        description: "Nome do serviço para forçar deploy (ou 'all')"
+        required: false
+        default: ""
+        type: string
+
+jobs:
+  deploy:
+    uses: wescleyj/Auto-Deploy/.github/workflows/deploy-stack.yml@main
+    with:
+      stack_dir: /opt
+      exclude_services: portifolio
+      force_service: ${{ inputs.force_service || '' }}
+    secrets: inherit

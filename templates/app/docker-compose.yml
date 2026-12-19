@@ -1,0 +1,16 @@
+services:
+  app:
+    build: .
+    restart: unless-stopped
+    env_file:
+      - .env
+    networks:
+      - caddy-network
+    # Descomente ao migrar para caddy-docker-proxy:
+    # labels:
+    #   caddy: meuapp.seudominio.com
+    #   caddy.reverse_proxy: "{{upstreams 3000}}"
+
+networks:
+  caddy-network:
+    external: true

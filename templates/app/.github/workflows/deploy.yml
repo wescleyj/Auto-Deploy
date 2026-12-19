@@ -1,0 +1,11 @@
+name: Deploy App
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    uses: wescleyj/Auto-Deploy/.github/workflows/deploy-app.yml@main
+    secrets: inherit
