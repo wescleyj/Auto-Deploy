@@ -1,0 +1,6 @@
+.env
+*.key
+*.pem
+*.age
+tmp/
+.DS_Store
