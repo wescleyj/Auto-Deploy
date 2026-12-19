@@ -1,0 +1,96 @@
+name: Reusable Deploy App
+
+on:
+  workflow_call:
+    inputs:
+      app_name:
+        description: "Nome da pasta do app em /opt (default: nome do repositório)"
+        type: string
+        required: false
+        default: ""
+      app_dir:
+        description: "Caminho completo na VPS (default: /opt/<app_name>)"
+        type: string
+        required: false
+        default: ""
+      branch:
+        description: "Branch para deploy"
+        type: string
+        required: false
+        default: "main"
+      compose_file:
+        description: "Arquivo docker-compose"
+        type: string
+        required: false
+        default: "docker-compose.yml"
+      ssh_user:
+        description: "Usuário SSH na VPS"
+        type: string
+        required: false
+        default: "ubuntu"
+      ssh_port:
+        description: "Porta SSH na VPS"
+        type: number
+        required: false
+        default: 2222
+      prune_images:
+        description: "Rodar docker image prune -f após o deploy"
+        type: boolean
+        required: false
+        default: false
+    secrets:
+      VPS_HOST:
+        required: true
+      VPS_SSH_KEY:
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout deploy scripts
+        uses: actions/checkout@v4
+        with:
+          repository: wescleyj/Auto-Deploy
+          ref: main
+          sparse-checkout: scripts
+          path: .auto-deploy
+
+      - name: Deploy app via SSH
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          SSH_USER: ${{ inputs.ssh_user }}
+          SSH_PORT: ${{ inputs.ssh_port }}
+          APP_NAME_INPUT: ${{ inputs.app_name }}
+          APP_DIR_INPUT: ${{ inputs.app_dir }}
+          BRANCH: ${{ inputs.branch }}
+          COMPOSE_FILE: ${{ inputs.compose_file }}
+          PRUNE_IMAGES: ${{ inputs.prune_images }}
+          REPO_URL: https://github.com/${{ github.repository }}.git
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          SSH_KEY_FILE="$(mktemp)"
+          trap 'rm -f "$SSH_KEY_FILE"' EXIT
+          printf '%s\n' "$VPS_SSH_KEY" > "$SSH_KEY_FILE"
+          chmod 600 "$SSH_KEY_FILE"
+
+          APP_NAME="${APP_NAME_INPUT:-${GITHUB_REPOSITORY#*/}}"
+          APP_DIR="${APP_DIR_INPUT:-/opt/${APP_NAME}}"
+
+          {
+            printf 'export REPO_URL=%q\n' "$REPO_URL"
+            printf 'export APP_DIR=%q\n' "$APP_DIR"
+            printf 'export BRANCH=%q\n' "$BRANCH"
+            printf 'export COMPOSE_FILE=%q\n' "$COMPOSE_FILE"
+            printf 'export PRUNE_IMAGES=%q\n' "$PRUNE_IMAGES"
+            printf 'export GITHUB_TOKEN=%q\n' "$GITHUB_TOKEN"
+            cat .auto-deploy/scripts/deploy-app.sh
+          } | ssh -p "$SSH_PORT" -i "$SSH_KEY_FILE" \
+                -o StrictHostKeyChecking=accept-new \
+                -o BatchMode=yes \
+                "${SSH_USER}@${VPS_HOST}" 'bash -s'

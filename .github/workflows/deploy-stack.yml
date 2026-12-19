@@ -1,0 +1,89 @@
+name: Reusable Deploy Stack
+
+on:
+  workflow_call:
+    inputs:
+      stack_dir:
+        description: "Diretório raiz do monorepo de infra na VPS"
+        type: string
+        required: false
+        default: "/opt"
+      branch:
+        description: "Branch para deploy"
+        type: string
+        required: false
+        default: "main"
+      exclude_services:
+        description: "Serviços ignorados (separados por vírgula)"
+        type: string
+        required: false
+        default: "portifolio"
+      force_service:
+        description: "Forçar deploy de um serviço específico ou 'all'"
+        type: string
+        required: false
+        default: ""
+      ssh_user:
+        description: "Usuário SSH na VPS"
+        type: string
+        required: false
+        default: "ubuntu"
+      ssh_port:
+        description: "Porta SSH na VPS"
+        type: number
+        required: false
+        default: 2222
+    secrets:
+      VPS_HOST:
+        required: true
+      VPS_SSH_KEY:
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout deploy scripts
+        uses: actions/checkout@v4
+        with:
+          repository: wescleyj/Auto-Deploy
+          ref: main
+          sparse-checkout: scripts
+          path: .auto-deploy
+
+      - name: Deploy stack via SSH
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          SSH_USER: ${{ inputs.ssh_user }}
+          SSH_PORT: ${{ inputs.ssh_port }}
+          STACK_DIR: ${{ inputs.stack_dir }}
+          BRANCH: ${{ inputs.branch }}
+          EXCLUDE_SERVICES: ${{ inputs.exclude_services }}
+          FORCE_SERVICE: ${{ inputs.force_service }}
+          PREV_COMMIT: ${{ github.event.before }}
+          REPO_URL: https://github.com/${{ github.repository }}.git
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          SSH_KEY_FILE="$(mktemp)"
+          trap 'rm -f "$SSH_KEY_FILE"' EXIT
+          printf '%s\n' "$VPS_SSH_KEY" > "$SSH_KEY_FILE"
+          chmod 600 "$SSH_KEY_FILE"
+
+          {
+            printf 'export REPO_URL=%q\n' "$REPO_URL"
+            printf 'export STACK_DIR=%q\n' "$STACK_DIR"
+            printf 'export BRANCH=%q\n' "$BRANCH"
+            printf 'export EXCLUDE_SERVICES=%q\n' "$EXCLUDE_SERVICES"
+            printf 'export FORCE_SERVICE=%q\n' "$FORCE_SERVICE"
+            printf 'export PREV_COMMIT=%q\n' "$PREV_COMMIT"
+            printf 'export GITHUB_TOKEN=%q\n' "$GITHUB_TOKEN"
+            cat .auto-deploy/scripts/deploy-stack.sh
+          } | ssh -p "$SSH_PORT" -i "$SSH_KEY_FILE" \
+                -o StrictHostKeyChecking=accept-new \
+                -o BatchMode=yes \
+                "${SSH_USER}@${VPS_HOST}" 'bash -s'
