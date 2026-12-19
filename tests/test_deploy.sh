@@ -1,0 +1,270 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+DEPLOY_APP="$ROOT_DIR/scripts/deploy-app.sh"
+DEPLOY_STACK="$ROOT_DIR/scripts/deploy-stack.sh"
+
+TMPDIR_BASE="$(mktemp -d)"
+trap 'rm -rf "$TMPDIR_BASE"' EXIT
+
+FAILURES=0
+
+pass() {
+  echo "PASS: $1"
+}
+
+fail() {
+  echo "FAIL: $1" >&2
+  FAILURES=$((FAILURES + 1))
+}
+
+assert_eq() {
+  local expected="$1" actual="$2" msg="$3"
+  if [[ "$expected" != "$actual" ]]; then
+    fail "$msg (expected='$expected', actual='$actual')"
+    return 1
+  fi
+}
+
+assert_file_contains() {
+  local file="$1" needle="$2" msg="$3"
+  if ! grep -Fq -- "$needle" "$file"; then
+    fail "$msg (missing '$needle' in $file)"
+    return 1
+  fi
+}
+
+assert_file_not_contains() {
+  local file="$1" needle="$2" msg="$3"
+  if grep -Fq -- "$needle" "$file"; then
+    fail "$msg (unexpected '$needle' in $file)"
+    return 1
+  fi
+}
+
+setup_mock_docker() {
+  local mock_bin="$TMPDIR_BASE/mock-bin"
+  mkdir -p "$mock_bin"
+  cat > "$mock_bin/docker" <<'EOF'
+#!/usr/bin/env bash
+echo "$PWD :: docker $*" >> "$MOCK_DOCKER_LOG"
+exit 0
+EOF
+  chmod +x "$mock_bin/docker"
+  export PATH="$mock_bin:$PATH"
+}
+
+setup_git_identity() {
+  git config --global user.name "Test User" >/dev/null 2>&1 || true
+  git config --global user.email "test@example.com" >/dev/null 2>&1 || true
+}
+
+commit_all() {
+  local dir="$1" msg="$2"
+  git -C "$dir" add -A
+  git -C "$dir" -c user.name="Test" -c user.email="test@example.com" commit -q -m "$msg"
+}
+
+setup_mock_docker
+
+# ------------------------------------------------------------------------------
+# Scenario 1: First deploy clones repo, runs compose, does not leak token
+# ------------------------------------------------------------------------------
+scenario_1() {
+  local work="$TMPDIR_BASE/s1"
+  mkdir -p "$work"
+  git init --bare -b main "$work/remote.git" >/dev/null 2>&1
+  git init -b main "$work/seed" >/dev/null 2>&1
+  echo "v1" > "$work/seed/app.txt"
+  echo "services: {}" > "$work/seed/docker-compose.yml"
+  commit_all "$work/seed" "initial"
+  git -C "$work/seed" remote add origin "$work/remote.git"
+  git -C "$work/seed" push -q origin main
+
+  export MOCK_DOCKER_LOG="$work/docker.log"
+  : > "$MOCK_DOCKER_LOG"
+
+  REPO_URL="file://$work/remote.git" \
+  BRANCH="main" \
+  APP_DIR="$work/opt/myapp" \
+  COMPOSE_FILE="docker-compose.yml" \
+  GITHUB_TOKEN="ghs_dummy_token_123" \
+  PRUNE_IMAGES="false" \
+  bash "$DEPLOY_APP"
+
+  assert_eq "v1" "$(cat "$work/opt/myapp/app.txt")" "S1 app.txt cloned"
+  assert_file_contains "$MOCK_DOCKER_LOG" "$work/opt/myapp :: docker compose -f docker-compose.yml up -d --build --remove-orphans" "S1 compose up called"
+  assert_file_not_contains "$work/opt/myapp/.git/config" "ghs_dummy_token_123" "S1 token not stored in .git/config"
+  pass "Scenario 1: First deploy clones and does not leak token"
+}
+
+# ------------------------------------------------------------------------------
+# Scenario 2: Subsequent deploy preserves .env and data/ while updating tracked files
+# ------------------------------------------------------------------------------
+scenario_2() {
+  local work="$TMPDIR_BASE/s2"
+  mkdir -p "$work"
+  git init --bare -b main "$work/remote.git" >/dev/null 2>&1
+  git init -b main "$work/seed" >/dev/null 2>&1
+  printf ".env\ndata/\n" > "$work/seed/.gitignore"
+  echo "v1" > "$work/seed/app.txt"
+  echo "services: {}" > "$work/seed/docker-compose.yml"
+  commit_all "$work/seed" "initial"
+  git -C "$work/seed" remote add origin "$work/remote.git"
+  git -C "$work/seed" push -q origin main
+
+  export MOCK_DOCKER_LOG="$work/docker.log"
+  : > "$MOCK_DOCKER_LOG"
+
+  REPO_URL="file://$work/remote.git" APP_DIR="$work/opt/myapp" bash "$DEPLOY_APP"
+  echo "SECRET=keep" > "$work/opt/myapp/.env"
+  mkdir -p "$work/opt/myapp/data"
+  echo "persist" > "$work/opt/myapp/data/keep.txt"
+
+  echo "v2" > "$work/seed/app.txt"
+  commit_all "$work/seed" "update v2"
+  git -C "$work/seed" push -q origin main
+
+  : > "$MOCK_DOCKER_LOG"
+  REPO_URL="file://$work/remote.git" APP_DIR="$work/opt/myapp" bash "$DEPLOY_APP"
+
+  assert_eq "v2" "$(cat "$work/opt/myapp/app.txt")" "S2 app.txt updated"
+  assert_eq "SECRET=keep" "$(cat "$work/opt/myapp/.env")" "S2 .env preserved"
+  assert_eq "persist" "$(cat "$work/opt/myapp/data/keep.txt")" "S2 data/keep.txt preserved"
+  assert_file_contains "$MOCK_DOCKER_LOG" "$work/opt/myapp :: docker compose -f docker-compose.yml up -d --build --remove-orphans" "S2 compose up called"
+  pass "Scenario 2: Subsequent deploy preserves .env and data/"
+}
+
+create_stack_repo() {
+  local work="$1"
+  mkdir -p "$work"
+  git init --bare -b main "$work/remote.git" >/dev/null 2>&1
+  git init -b main "$work/seed" >/dev/null 2>&1
+  printf "*.env\n**/data/\n" > "$work/seed/.gitignore"
+  echo "# infra" > "$work/seed/README.md"
+  for svc in caddy vaultwarden authentik homepage portifolio; do
+    mkdir -p "$work/seed/$svc"
+    echo "services: {}" > "$work/seed/$svc/docker-compose.yml"
+  done
+  echo ":80 {}" > "$work/seed/caddy/Caddyfile"
+  mkdir -p "$work/seed/homepage/config"
+  echo "title: v1" > "$work/seed/homepage/config/settings.yaml"
+  commit_all "$work/seed" "initial stack"
+  git -C "$work/seed" remote add origin "$work/remote.git"
+  git -C "$work/seed" push -q origin main
+}
+
+# ------------------------------------------------------------------------------
+# Scenario 3: deploy-stack ignores README.md and excluded portifolio/
+# ------------------------------------------------------------------------------
+scenario_3() {
+  local work="$TMPDIR_BASE/s3"
+  create_stack_repo "$work"
+
+  export MOCK_DOCKER_LOG="$work/docker.log"
+  : > "$MOCK_DOCKER_LOG"
+
+  git clone -q "file://$work/remote.git" "$work/opt"
+  local before
+  before="$(git -C "$work/seed" rev-parse HEAD)"
+
+  echo "updated docs" >> "$work/seed/README.md"
+  echo "# touch portifolio" >> "$work/seed/portifolio/docker-compose.yml"
+  commit_all "$work/seed" "docs and excluded app"
+  git -C "$work/seed" push -q origin main
+
+  REPO_URL="file://$work/remote.git" \
+  STACK_DIR="$work/opt" \
+  EXCLUDE_SERVICES="portifolio" \
+  PREV_COMMIT="$before" \
+  bash "$DEPLOY_STACK"
+
+  if [[ -s "$MOCK_DOCKER_LOG" ]]; then
+    fail "S3 expected no docker calls, got: $(cat "$MOCK_DOCKER_LOG")"
+    return 1
+  fi
+  pass "Scenario 3: deploy-stack ignores README.md and portifolio/"
+}
+
+# ------------------------------------------------------------------------------
+# Scenario 4: deploy-stack reloads caddy when only caddy/Caddyfile changes
+# ------------------------------------------------------------------------------
+scenario_4() {
+  local work="$TMPDIR_BASE/s4"
+  create_stack_repo "$work"
+
+  export MOCK_DOCKER_LOG="$work/docker.log"
+  : > "$MOCK_DOCKER_LOG"
+
+  git clone -q "file://$work/remote.git" "$work/opt"
+  local before
+  before="$(git -C "$work/seed" rev-parse HEAD)"
+
+  echo ":80 { respond ok }" > "$work/seed/caddy/Caddyfile"
+  commit_all "$work/seed" "update caddyfile"
+  git -C "$work/seed" push -q origin main
+
+  REPO_URL="file://$work/remote.git" \
+  STACK_DIR="$work/opt" \
+  EXCLUDE_SERVICES="portifolio" \
+  PREV_COMMIT="$before" \
+  bash "$DEPLOY_STACK"
+
+  assert_file_contains "$MOCK_DOCKER_LOG" "$work/opt/caddy :: docker compose exec -T caddy caddy reload --config /etc/caddy/Caddyfile" "S4 caddy reload called"
+  assert_file_not_contains "$MOCK_DOCKER_LOG" "vaultwarden" "S4 vaultwarden untouched"
+  assert_file_not_contains "$MOCK_DOCKER_LOG" "authentik" "S4 authentik untouched"
+  pass "Scenario 4: deploy-stack reloads Caddy without restarting other services"
+}
+
+# ------------------------------------------------------------------------------
+# Scenario 5: deploy-stack updates only homepage/ and supports FORCE_SERVICE
+# ------------------------------------------------------------------------------
+scenario_5() {
+  local work="$TMPDIR_BASE/s5"
+  create_stack_repo "$work"
+
+  export MOCK_DOCKER_LOG="$work/docker.log"
+  : > "$MOCK_DOCKER_LOG"
+
+  git clone -q "file://$work/remote.git" "$work/opt"
+  local before
+  before="$(git -C "$work/seed" rev-parse HEAD)"
+
+  echo "title: v2" > "$work/seed/homepage/config/settings.yaml"
+  commit_all "$work/seed" "update homepage"
+  git -C "$work/seed" push -q origin main
+
+  REPO_URL="file://$work/remote.git" \
+  STACK_DIR="$work/opt" \
+  EXCLUDE_SERVICES="portifolio" \
+  PREV_COMMIT="$before" \
+  bash "$DEPLOY_STACK"
+
+  assert_file_contains "$MOCK_DOCKER_LOG" "$work/opt/homepage :: docker compose up -d --build --remove-orphans" "S5 homepage restarted"
+  assert_file_not_contains "$MOCK_DOCKER_LOG" "caddy" "S5 caddy untouched"
+  assert_file_not_contains "$MOCK_DOCKER_LOG" "vaultwarden" "S5 vaultwarden untouched"
+
+  : > "$MOCK_DOCKER_LOG"
+  REPO_URL="file://$work/remote.git" \
+  STACK_DIR="$work/opt" \
+  EXCLUDE_SERVICES="portifolio" \
+  FORCE_SERVICE="vaultwarden" \
+  bash "$DEPLOY_STACK"
+
+  assert_file_contains "$MOCK_DOCKER_LOG" "$work/opt/vaultwarden :: docker compose up -d --build --remove-orphans" "S5 force vaultwarden"
+  assert_file_not_contains "$MOCK_DOCKER_LOG" "homepage" "S5 homepage untouched on force"
+  pass "Scenario 5: deploy-stack updates only changed service and supports FORCE_SERVICE"
+}
+
+scenario_1
+scenario_2
+scenario_3
+scenario_4
+scenario_5
+
+if [[ "$FAILURES" -gt 0 ]]; then
+  echo "Total failures: $FAILURES" >&2
+  exit 1
+fi
+echo "ALL deploy tests passed."
