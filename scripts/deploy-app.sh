@@ -8,6 +8,15 @@ COMPOSE_FILE="${COMPOSE_FILE:-docker-compose.yml}"
 GITHUB_TOKEN="${GITHUB_TOKEN:-}"
 PRUNE_IMAGES="${PRUNE_IMAGES:-false}"
 
+# Um deploy por vez na VPS, seja da stack ou de um app. A trava fica na VPS porque o
+# "concurrency" do GitHub vale só dentro de um repositório.
+LOCK_FILE="${LOCK_FILE:-$HOME/.auto-deploy.lock}"
+exec 9> "$LOCK_FILE"
+if ! flock -w "${LOCK_TIMEOUT:-900}" 9; then
+  echo "ERROR: another deploy is still running; nothing was changed." >&2
+  exit 1
+fi
+
 git_auth() {
   if [[ -n "$GITHUB_TOKEN" && "$REPO_URL" == https://github.com/* ]]; then
     local auth_b64

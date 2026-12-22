@@ -70,6 +70,8 @@ commit_all() {
 }
 
 setup_mock_docker
+# Cada execução dos testes usa a sua trava
+export HOME="$TMPDIR_BASE"
 
 # ------------------------------------------------------------------------------
 # Scenario 1: First deploy clones repo, runs compose, does not leak token
@@ -441,6 +443,107 @@ scenario_11() {
   pass "Scenario 11: failed services are retried on the next push until they succeed"
 }
 
+# ------------------------------------------------------------------------------
+# Scenario 12: arquivos que nenhum container usa não recriam serviço
+# ------------------------------------------------------------------------------
+scenario_12() {
+  local work="$TMPDIR_BASE/s12"
+  create_stack_repo "$work"
+  export MOCK_DOCKER_LOG="$work/docker.log"
+  git clone -q "file://$work/remote.git" "$work/opt"
+
+  echo "A=1" > "$work/seed/caddy/.env.example"
+  echo "nota" > "$work/seed/caddy/NOTAS.md"
+  push_and_deploy "$work" "docs do caddy"
+  assert_eq "" "$(cat "$MOCK_DOCKER_LOG")" "S12 .env.example and .md do not touch caddy"
+
+  echo ":80 { respond x }" > "$work/seed/caddy/Caddyfile"
+  echo "B=1" >> "$work/seed/caddy/.env.example"
+  push_and_deploy "$work" "caddyfile e exemplo"
+  assert_file_contains "$MOCK_DOCKER_LOG" "$CADDY_RECREATE" "S12 a real change still recreates caddy"
+  pass "Scenario 12: .env.example and .md files do not trigger a deploy"
+}
+
+# ------------------------------------------------------------------------------
+# Scenario 13: mudança em <serviço>/config recria o container, que não a veria
+# ------------------------------------------------------------------------------
+scenario_13() {
+  local work="$TMPDIR_BASE/s13"
+  create_stack_repo "$work"
+  export MOCK_DOCKER_LOG="$work/docker.log"
+  git clone -q "file://$work/remote.git" "$work/opt"
+
+  echo "title: v2" > "$work/seed/homepage/config/settings.yaml"
+  echo "# x" >> "$work/seed/vaultwarden/docker-compose.yml"
+  push_and_deploy "$work" "config do homepage"
+  assert_file_contains "$MOCK_DOCKER_LOG" "$work/opt/homepage :: docker compose up -d --build --remove-orphans --force-recreate" "S13 homepage force-recreated"
+  assert_eq "$work/opt/vaultwarden :: docker compose up -d --build --remove-orphans" "$(grep vaultwarden "$MOCK_DOCKER_LOG")" "S13 vaultwarden not forced"
+
+  echo "title: v3" > "$work/seed/homepage/config/settings.yaml"
+  MOCK_DOCKER_FAIL_ON="up -d" push_and_deploy "$work" "falha" 2> /dev/null || true
+  echo "docs" >> "$work/seed/README.md"
+  push_and_deploy "$work" "nova tentativa"
+  assert_file_contains "$MOCK_DOCKER_LOG" "$work/opt/homepage :: docker compose up -d --build --remove-orphans --force-recreate" "S13 retry is also forced"
+  pass "Scenario 13: config changes force the container to be recreated"
+}
+
+# ------------------------------------------------------------------------------
+# Scenario 14: um push cujo deploy nem chegou à VPS entra no deploy seguinte
+# ------------------------------------------------------------------------------
+scenario_14() {
+  local work="$TMPDIR_BASE/s14" before
+  create_stack_repo "$work"
+  export MOCK_DOCKER_LOG="$work/docker.log"
+  git clone -q "file://$work/remote.git" "$work/opt"
+
+  echo "# x" >> "$work/seed/homepage/docker-compose.yml"
+  commit_all "$work/seed" "deploy perdido"
+  before="$(git -C "$work/seed" rev-parse HEAD)"
+  echo "# x" >> "$work/seed/vaultwarden/docker-compose.yml"
+  commit_all "$work/seed" "seguinte"
+  git -C "$work/seed" push -q origin main
+  : > "$MOCK_DOCKER_LOG"
+  REPO_URL="file://$work/remote.git" STACK_DIR="$work/opt" PREV_COMMIT="$before" bash "$DEPLOY_STACK"
+  assert_file_contains "$MOCK_DOCKER_LOG" "$work/opt/homepage ::" "S14 lost change deployed"
+  assert_file_contains "$MOCK_DOCKER_LOG" "$work/opt/vaultwarden ::" "S14 current change deployed"
+  pass "Scenario 14: changes from a deploy that never reached the VPS are not lost"
+}
+
+# ------------------------------------------------------------------------------
+# Scenario 15: dois deploys (stack e app) nunca rodam ao mesmo tempo
+# ------------------------------------------------------------------------------
+scenario_15() {
+  local work="$TMPDIR_BASE/s15" out
+  create_stack_repo "$work"
+  export MOCK_DOCKER_LOG="$work/docker.log"
+  : > "$MOCK_DOCKER_LOG"
+  git clone -q "file://$work/remote.git" "$work/opt"
+  echo "# x" >> "$work/seed/homepage/docker-compose.yml"
+  commit_all "$work/seed" "x"
+  git -C "$work/seed" push -q origin main
+
+  export LOCK_FILE="$work/lock"
+  ( exec 9> "$LOCK_FILE"; flock 9; sleep 3; echo "OUTRO DEPLOY TERMINOU" >> "$MOCK_DOCKER_LOG" ) &
+  sleep 0.5
+  REPO_URL="file://$work/remote.git" STACK_DIR="$work/opt" bash "$DEPLOY_STACK" &
+  REPO_URL="file://$work/remote.git" APP_DIR="$work/app" bash "$DEPLOY_APP"
+  wait
+  assert_eq "OUTRO DEPLOY TERMINOU" "$(head -1 "$MOCK_DOCKER_LOG")" "S15 both wait for the lock"
+  assert_eq "3" "$(wc -l < "$MOCK_DOCKER_LOG")" "S15 both run afterwards"
+
+  ( exec 9> "$LOCK_FILE"; flock 9; sleep 3 ) &
+  sleep 0.5
+  : > "$MOCK_DOCKER_LOG"
+  if out="$(LOCK_TIMEOUT=1 REPO_URL="file://$work/remote.git" STACK_DIR="$work/opt" bash "$DEPLOY_STACK" 2>&1)"; then
+    fail "S15 should fail when the lock never frees"
+  fi
+  grep -q "another deploy" <<< "$out" || fail "S15 clear message, got: $out"
+  assert_eq "" "$(cat "$MOCK_DOCKER_LOG")" "S15 nothing touched without the lock"
+  wait
+  unset LOCK_FILE
+  pass "Scenario 15: deploys wait for each other"
+}
+
 scenario_1
 scenario_2
 scenario_3
@@ -452,6 +555,10 @@ scenario_8
 scenario_9
 scenario_10
 scenario_11
+scenario_12
+scenario_13
+scenario_14
+scenario_15
 
 if [[ "$FAILURES" -gt 0 ]]; then
   echo "Total failures: $FAILURES" >&2

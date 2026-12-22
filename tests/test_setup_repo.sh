@@ -36,6 +36,7 @@ printf 'SUPER_SECRET_KEY_MATERIAL_DO_NOT_PRINT\n' > "$DUMMY_KEY"
 out="$(bash "$SCRIPT" "wescleyj/demo" "vps.example.com" "$DUMMY_KEY" --dry-run 2>&1)"
 grep -Fq "gh secret set VPS_HOST" <<< "$out" || fail "Expected VPS_HOST command in dry-run output"
 grep -Fq "gh secret set VPS_SSH_KEY" <<< "$out" || fail "Expected VPS_SSH_KEY command in dry-run output"
+grep -Fq "gh secret set VPS_HOST_KEY" <<< "$out" || fail "Expected VPS_HOST_KEY command in dry-run output"
 if grep -Fq "SUPER_SECRET_KEY_MATERIAL_DO_NOT_PRINT" <<< "$out"; then
   fail "Secret key content leaked in dry-run output!"
 fi

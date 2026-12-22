@@ -11,6 +11,15 @@ GITHUB_TOKEN="${GITHUB_TOKEN:-}"
 
 ZERO_SHA="0000000000000000000000000000000000000000"
 
+# Um deploy por vez na VPS, seja da stack ou de um app. A trava fica na VPS porque o
+# "concurrency" do GitHub vale só dentro de um repositório.
+LOCK_FILE="${LOCK_FILE:-$HOME/.auto-deploy.lock}"
+exec 9> "$LOCK_FILE"
+if ! flock -w "${LOCK_TIMEOUT:-900}" 9; then
+  echo "ERROR: another deploy is still running; nothing was changed." >&2
+  exit 1
+fi
+
 git_auth() {
   if [[ -n "$GITHUB_TOKEN" && "$REPO_URL" == https://github.com/* ]]; then
     local auth_b64
@@ -55,17 +64,22 @@ else
   git -C "$STACK_DIR" reset --hard "origin/$BRANCH"
 fi
 
-BEFORE=""
+# Compara com os dois: o commit anterior ao push e o que estava na VPS. Se o deploy de um
+# push anterior nem chegou à VPS, só o segundo mostra as mudanças dele.
+BEFORE=()
 if [[ -n "$PREV_COMMIT" && "$PREV_COMMIT" != "$ZERO_SHA" ]] && git -C "$STACK_DIR" cat-file -e "${PREV_COMMIT}^{commit}" 2>/dev/null; then
-  BEFORE="$PREV_COMMIT"
-elif [[ -n "$LOCAL_BEFORE" ]]; then
-  BEFORE="$LOCAL_BEFORE"
+  BEFORE+=("$PREV_COMMIT")
+fi
+if [[ -n "$LOCAL_BEFORE" ]]; then
+  BEFORE+=("$LOCAL_BEFORE")
 fi
 
 # Estado local do deploy, dentro de .git para sobreviver ao reset --hard:
 # último commit cujo caddy/ validou e subiu, e serviços ainda por concluir.
 CADDY_GOOD_REF="refs/auto-deploy/caddy-good"
 PENDING_FILE="$STACK_DIR/.git/auto-deploy-pending"
+CHANGED_FILES=""
+RETRY=""
 
 if [[ -n "$LOCAL_BEFORE" ]] && ! git -C "$STACK_DIR" rev-parse -q --verify "$CADDY_GOOD_REF" >/dev/null; then
   git -C "$STACK_DIR" update-ref "$CADDY_GOOD_REF" "$LOCAL_BEFORE"
@@ -127,8 +141,15 @@ deploy_service() {
     return
   fi
 
+  # O compose não percebe mudança no conteúdo dos arquivos montados, e o git troca cada
+  # arquivo por outro inode, que o container não vê. O que falhou antes também é forçado.
+  local args=()
+  if grep -q "^$svc/config/" <<< "$CHANGED_FILES" || grep -qxF -- "$svc" <<< "$RETRY"; then
+    args+=(--force-recreate)
+  fi
+
   echo "==> Deploying service: $svc"
-  (cd "$svc_dir" && docker compose up -d --build --remove-orphans)
+  (cd "$svc_dir" && docker compose up -d --build --remove-orphans "${args[@]}")
 }
 
 # Tenta todos os serviços, mesmo que algum falhe, e só então retorna erro. O que
@@ -167,17 +188,23 @@ if [[ -n "$FORCE_SERVICE" ]]; then
   exit 0
 fi
 
-if [[ -z "$BEFORE" ]]; then
+if [[ "${#BEFORE[@]}" -eq 0 ]]; then
   echo "==> No previous commit available; skipping automatic service restart."
   exit 0
 fi
 
 touch "$PENDING_FILE"
+RETRY="$(cat "$PENDING_FILE")"
+# Nenhum container usa os .env.example nem os .md
+CHANGED_FILES="$(
+  for commit in "${BEFORE[@]}"; do git -C "$STACK_DIR" diff --name-only "$commit" HEAD; done |
+    { grep -vE '(^|/)(\.env\.example|[^/]*\.md)$' || true; } | sort -u
+)"
 CHANGED_SERVICES="$(
   {
-    git -C "$STACK_DIR" diff --name-only "$BEFORE" HEAD | awk -F/ 'NF >= 2 { print $1 }'
-    cat "$PENDING_FILE"
-  } | sort -u
+    awk -F/ 'NF >= 2 { print $1 }' <<< "$CHANGED_FILES"
+    printf '%s\n' "$RETRY"
+  } | sed '/^$/d' | sort -u
 )"
 
 if [[ -z "$CHANGED_SERVICES" ]]; then
