@@ -190,7 +190,7 @@ scenario_3() {
   pass "Scenario 3: deploy-stack ignores README.md and portifolio/"
 }
 
-CADDY_VALIDATE="docker compose run --rm --build --no-deps -T caddy caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile"
+CADDY_VALIDATE="docker compose run --rm --build --no-deps -T caddy sh -c cat /etc/caddy/Caddyfile - > /tmp/validate.Caddyfile && caddy validate --config /tmp/validate.Caddyfile --adapter caddyfile"
 CADDY_RECREATE="docker compose up -d --force-recreate --remove-orphans"
 
 # ------------------------------------------------------------------------------
@@ -353,6 +353,94 @@ scenario_8() {
   pass "Scenario 8: FORCE_SERVICE=caddy validates and recreates"
 }
 
+# Publica no remoto o que mudou em seed/ e roda o deploy como um push novo
+push_and_deploy() {
+  local work="$1" msg="$2" before
+  before="$(git -C "$work/seed" rev-parse HEAD)"
+  commit_all "$work/seed" "$msg"
+  git -C "$work/seed" push -q origin main
+  : > "$MOCK_DOCKER_LOG"
+  REPO_URL="file://$work/remote.git" STACK_DIR="$work/opt" PREV_COMMIT="$before" \
+    bash "$DEPLOY_STACK" > "$work/out.log" 2>&1
+}
+
+# ------------------------------------------------------------------------------
+# Scenario 9: a failing service does not stop the next ones; deploy ends in error
+# ------------------------------------------------------------------------------
+scenario_9() {
+  local work="$TMPDIR_BASE/s9" status=0
+  create_stack_repo "$work"
+  export MOCK_DOCKER_LOG="$work/docker.log"
+  git clone -q "file://$work/remote.git" "$work/opt"
+
+  echo "broken {" > "$work/seed/caddy/Caddyfile"
+  echo "# v2" >> "$work/seed/vaultwarden/docker-compose.yml"
+  MOCK_DOCKER_FAIL_ON="caddy validate" push_and_deploy "$work" "break caddy, update vaultwarden" || status=$?
+
+  assert_file_contains "$MOCK_DOCKER_LOG" "$work/opt/vaultwarden :: docker compose up" "S9 vaultwarden deployed after caddy failed"
+  if [[ "$status" -eq 0 ]]; then
+    fail "S9 deploy must end in error"
+    return 1
+  fi
+  assert_file_contains "$work/out.log" "ERROR: failed services: caddy" "S9 failed service listed"
+  pass "Scenario 9: remaining services are deployed and the failure is reported at the end"
+}
+
+# ------------------------------------------------------------------------------
+# Scenario 10: two failures in a row still restore the last config that worked
+# ------------------------------------------------------------------------------
+scenario_10() {
+  local work="$TMPDIR_BASE/s10"
+  create_stack_repo "$work"
+  export MOCK_DOCKER_LOG="$work/docker.log"
+  git clone -q "file://$work/remote.git" "$work/opt"
+
+  echo ":80 { respond good }" > "$work/seed/caddy/Caddyfile"
+  push_and_deploy "$work" "good caddyfile"
+
+  local n
+  for n in 1 2; do
+    echo "broken$n {" > "$work/seed/caddy/Caddyfile"
+    if MOCK_DOCKER_FAIL_ON="caddy validate" push_and_deploy "$work" "broken $n"; then
+      fail "S10 broken deploy $n must fail"
+      return 1
+    fi
+    assert_eq ":80 { respond good }" "$(cat "$work/opt/caddy/Caddyfile")" "S10 last good Caddyfile on disk after failure $n"
+  done
+  pass "Scenario 10: consecutive failures restore the last good Caddyfile"
+}
+
+# ------------------------------------------------------------------------------
+# Scenario 11: a failed service is retried by the next push, until it succeeds
+# ------------------------------------------------------------------------------
+scenario_11() {
+  local work="$TMPDIR_BASE/s11"
+  create_stack_repo "$work"
+  export MOCK_DOCKER_LOG="$work/docker.log"
+  git clone -q "file://$work/remote.git" "$work/opt"
+
+  echo "broken {" > "$work/seed/caddy/Caddyfile"
+  MOCK_DOCKER_FAIL_ON="caddy validate" push_and_deploy "$work" "break caddy" || true
+
+  # Push sem relação com o Caddy: não pode deixar o arquivo inválido em disco
+  echo "title: v2" > "$work/seed/homepage/config/settings.yaml"
+  if MOCK_DOCKER_FAIL_ON="caddy validate" push_and_deploy "$work" "homepage v2"; then
+    fail "S11 deploy must stay in error while caddy is broken"
+    return 1
+  fi
+  assert_file_contains "$MOCK_DOCKER_LOG" "$work/opt/homepage :: docker compose up" "S11 homepage deployed"
+  assert_eq ":80 {}" "$(cat "$work/opt/caddy/Caddyfile")" "S11 good Caddyfile still on disk"
+
+  echo "title: v3" > "$work/seed/homepage/config/settings.yaml"
+  push_and_deploy "$work" "homepage v3"
+  assert_file_contains "$MOCK_DOCKER_LOG" "$CADDY_RECREATE" "S11 pending caddy retried"
+
+  echo "docs" >> "$work/seed/README.md"
+  push_and_deploy "$work" "docs only"
+  assert_eq "" "$(cat "$MOCK_DOCKER_LOG")" "S11 nothing pending after success"
+  pass "Scenario 11: failed services are retried on the next push until they succeed"
+}
+
 scenario_1
 scenario_2
 scenario_3
@@ -361,6 +449,9 @@ scenario_5
 scenario_6
 scenario_7
 scenario_8
+scenario_9
+scenario_10
+scenario_11
 
 if [[ "$FAILURES" -gt 0 ]]; then
   echo "Total failures: $FAILURES" >&2

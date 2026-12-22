@@ -62,6 +62,29 @@ elif [[ -n "$LOCAL_BEFORE" ]]; then
   BEFORE="$LOCAL_BEFORE"
 fi
 
+# Estado local do deploy, dentro de .git para sobreviver ao reset --hard:
+# último commit cujo caddy/ validou e subiu, e serviços ainda por concluir.
+CADDY_GOOD_REF="refs/auto-deploy/caddy-good"
+PENDING_FILE="$STACK_DIR/.git/auto-deploy-pending"
+
+if [[ -n "$LOCAL_BEFORE" ]] && ! git -C "$STACK_DIR" rev-parse -q --verify "$CADDY_GOOD_REF" >/dev/null; then
+  git -C "$STACK_DIR" update-ref "$CADDY_GOOD_REF" "$LOCAL_BEFORE"
+fi
+
+# O caddy só interpreta um snippet quando algum site o importa, e os sites vêm das
+# labels. Por isso valida uma cópia temporária com um site de teste no final.
+# O heredoc também evita que "compose run" consuma o stdin, que é este script.
+validate_caddy() {
+  docker compose run --rm --build --no-deps -T caddy \
+    sh -c 'cat /etc/caddy/Caddyfile - > /tmp/validate.Caddyfile && caddy validate --config /tmp/validate.Caddyfile --adapter caddyfile' <<'EOF'
+
+validate.invalid {
+	import protected_config
+	respond 204
+}
+EOF
+}
+
 # Não usa "caddy reload": com o caddy-docker-proxy os sites vêm das labels, e o
 # Caddyfile só tem snippets, então o reload removeria todos os sites. Recriar o
 # container também refaz o bind mount do Caddyfile, que o git troca por outro inode.
@@ -69,13 +92,11 @@ deploy_caddy() {
   local svc_dir="$1"
 
   echo "==> Validating caddy configuration"
-  # </dev/null: "compose run" consumiria o stdin, que é este script (bash -s).
-  if ! (cd "$svc_dir" && docker compose run --rm --build --no-deps -T caddy \
-      caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile </dev/null); then
+  if ! (cd "$svc_dir" && validate_caddy); then
     echo "ERROR: caddy validation failed; the running container was not touched." >&2
     # Sem isto, qualquer "compose up" posterior (ex.: backup) subiria a versão inválida.
-    if [[ -n "$LOCAL_BEFORE" ]] && git -C "$STACK_DIR" restore --source="$LOCAL_BEFORE" --staged --worktree -- caddy; then
-      echo "==> Restored caddy/ from $LOCAL_BEFORE" >&2
+    if git -C "$STACK_DIR" restore --source="$CADDY_GOOD_REF" --staged --worktree -- caddy; then
+      echo "==> Restored caddy/ from $(git -C "$STACK_DIR" rev-parse --short "$CADDY_GOOD_REF")" >&2
     else
       echo "WARNING: could not restore the previous caddy/ files." >&2
     fi
@@ -83,7 +104,8 @@ deploy_caddy() {
   fi
 
   echo "==> Recreating caddy"
-  (cd "$svc_dir" && docker compose up -d --force-recreate --remove-orphans)
+  (cd "$svc_dir" && docker compose up -d --force-recreate --remove-orphans) || return 1
+  git -C "$STACK_DIR" update-ref "$CADDY_GOOD_REF" HEAD
 }
 
 deploy_service() {
@@ -109,16 +131,38 @@ deploy_service() {
   (cd "$svc_dir" && docker compose up -d --build --remove-orphans)
 }
 
+# Tenta todos os serviços, mesmo que algum falhe, e só então retorna erro. O que
+# não concluir fica em PENDING_FILE e é tentado de novo no próximo deploy.
+deploy_services() {
+  local svc failed=()
+
+  printf '%s\n' "$@" >> "$PENDING_FILE"
+  for svc in "$@"; do
+    if deploy_service "$svc"; then
+      grep -vxF -- "$svc" "$PENDING_FILE" > "$PENDING_FILE.tmp" || true
+      mv "$PENDING_FILE.tmp" "$PENDING_FILE"
+    else
+      echo "ERROR: deploy of $svc failed; continuing with the remaining services." >&2
+      failed+=("$svc")
+    fi
+  done
+
+  if [[ "${#failed[@]}" -gt 0 ]]; then
+    echo "ERROR: failed services: ${failed[*]}" >&2
+    return 1
+  fi
+}
+
 if [[ -n "$FORCE_SERVICE" ]]; then
+  SERVICES=("$FORCE_SERVICE")
   if [[ "$FORCE_SERVICE" == "all" ]]; then
+    SERVICES=()
     for d in "$STACK_DIR"/*/; do
       [[ -d "$d" ]] || continue
-      svc="$(basename "$d")"
-      deploy_service "$svc"
+      SERVICES+=("$(basename "$d")")
     done
-  else
-    deploy_service "$FORCE_SERVICE"
   fi
+  deploy_services "${SERVICES[@]}"
   echo "==> Deploy stack finished (forced: $FORCE_SERVICE)"
   exit 0
 fi
@@ -128,10 +172,12 @@ if [[ -z "$BEFORE" ]]; then
   exit 0
 fi
 
+touch "$PENDING_FILE"
 CHANGED_SERVICES="$(
-  git -C "$STACK_DIR" diff --name-only "$BEFORE" HEAD \
-    | awk -F/ 'NF >= 2 { print $1 }' \
-    | sort -u
+  {
+    git -C "$STACK_DIR" diff --name-only "$BEFORE" HEAD | awk -F/ 'NF >= 2 { print $1 }'
+    cat "$PENDING_FILE"
+  } | sort -u
 )"
 
 if [[ -z "$CHANGED_SERVICES" ]]; then
@@ -139,9 +185,7 @@ if [[ -z "$CHANGED_SERVICES" ]]; then
   exit 0
 fi
 
-while IFS= read -r svc; do
-  [[ -z "$svc" ]] && continue
-  deploy_service "$svc"
-done <<< "$CHANGED_SERVICES"
+mapfile -t SERVICES <<< "$CHANGED_SERVICES"
+deploy_services "${SERVICES[@]}"
 
 echo "==> Deploy stack finished"
