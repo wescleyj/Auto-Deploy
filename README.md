@@ -14,7 +14,7 @@ Dois modos de deploy prontos:
 | Modo | Workflow | Uso ideal |
 |---|---|---|
 | **App** | `.github/workflows/deploy-app.yml` | Projetos isolados em `/opt/<repo>` (ex.: `portifolio` e apps futuros). Faz clone/pull e `docker compose up -d --build --remove-orphans`. |
-| **Stack** | `.github/workflows/deploy-stack.yml` | Monorepo `vps-infra` em `/opt`. Detecta via `git diff` apenas as subpastas alteradas, ignora `exclude_services` (padrão: `portifolio`) e apenas recarrega o Caddy quando só `caddy/Caddyfile` muda. |
+| **Stack** | `.github/workflows/deploy-stack.yml` | Monorepo `vps-infra` em `/opt`. Detecta via `git diff` apenas as subpastas alteradas, ignora `exclude_services` (padrão: `portifolio`) e, quando `caddy/` muda, valida o Caddyfile e recria o container do Caddy (sem `caddy reload`, que removeria os sites vindos das labels). Se a validação falhar, o deploy falha, o Caddy em execução não é tocado e a pasta `caddy/` anterior é restaurada. |
 
 **Segurança na VPS:**
 - Os repositórios privados são clonados/atualizados usando o `GITHUB_TOKEN` temporário do GitHub Actions via `http.extraheader` — **nenhuma credencial Git é salva em `.git/config` ou no disco da VPS**.

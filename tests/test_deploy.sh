@@ -49,6 +49,9 @@ setup_mock_docker() {
   cat > "$mock_bin/docker" <<'EOF'
 #!/usr/bin/env bash
 echo "$PWD :: docker $*" >> "$MOCK_DOCKER_LOG"
+# Como o docker real, "compose run" consome o stdin herdado
+if [[ "$1 $2" == "compose run" ]]; then cat > /dev/null; fi
+if [[ -n "${MOCK_DOCKER_FAIL_ON:-}" && "$*" == *"$MOCK_DOCKER_FAIL_ON"* ]]; then exit 1; fi
 exit 0
 EOF
   chmod +x "$mock_bin/docker"
@@ -187,8 +190,11 @@ scenario_3() {
   pass "Scenario 3: deploy-stack ignores README.md and portifolio/"
 }
 
+CADDY_VALIDATE="docker compose run --rm --build --no-deps -T caddy caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile"
+CADDY_RECREATE="docker compose up -d --force-recreate --remove-orphans"
+
 # ------------------------------------------------------------------------------
-# Scenario 4: deploy-stack reloads caddy when only caddy/Caddyfile changes
+# Scenario 4: only caddy/Caddyfile changes -> validate, then recreate (never reload)
 # ------------------------------------------------------------------------------
 scenario_4() {
   local work="$TMPDIR_BASE/s4"
@@ -211,10 +217,10 @@ scenario_4() {
   PREV_COMMIT="$before" \
   bash "$DEPLOY_STACK"
 
-  assert_file_contains "$MOCK_DOCKER_LOG" "$work/opt/caddy :: docker compose exec -T caddy caddy reload --config /etc/caddy/Caddyfile" "S4 caddy reload called"
-  assert_file_not_contains "$MOCK_DOCKER_LOG" "vaultwarden" "S4 vaultwarden untouched"
-  assert_file_not_contains "$MOCK_DOCKER_LOG" "authentik" "S4 authentik untouched"
-  pass "Scenario 4: deploy-stack reloads Caddy without restarting other services"
+  local expected
+  expected="$(printf '%s\n%s' "$work/opt/caddy :: $CADDY_VALIDATE" "$work/opt/caddy :: $CADDY_RECREATE")"
+  assert_eq "$expected" "$(cat "$MOCK_DOCKER_LOG")" "S4 validates, then recreates, and nothing else"
+  pass "Scenario 4: Caddyfile change validates and recreates only Caddy"
 }
 
 # ------------------------------------------------------------------------------
@@ -257,11 +263,104 @@ scenario_5() {
   pass "Scenario 5: deploy-stack updates only changed service and supports FORCE_SERVICE"
 }
 
+# ------------------------------------------------------------------------------
+# Scenario 6: invalid Caddy config -> deploy fails, Caddy untouched, old config back
+# ------------------------------------------------------------------------------
+scenario_6() {
+  local work="$TMPDIR_BASE/s6"
+  create_stack_repo "$work"
+
+  export MOCK_DOCKER_LOG="$work/docker.log"
+  : > "$MOCK_DOCKER_LOG"
+
+  git clone -q "file://$work/remote.git" "$work/opt"
+  local before status=0
+  before="$(git -C "$work/seed" rev-parse HEAD)"
+
+  echo "broken {" > "$work/seed/caddy/Caddyfile"
+  commit_all "$work/seed" "break caddyfile"
+  git -C "$work/seed" push -q origin main
+
+  MOCK_DOCKER_FAIL_ON="caddy validate" \
+  REPO_URL="file://$work/remote.git" \
+  STACK_DIR="$work/opt" \
+  PREV_COMMIT="$before" \
+  bash "$DEPLOY_STACK" || status=$?
+
+  if [[ "$status" -eq 0 ]]; then
+    fail "S6 deploy must fail when validation fails"
+    return 1
+  fi
+  assert_file_contains "$MOCK_DOCKER_LOG" "caddy validate" "S6 validation ran"
+  assert_file_not_contains "$MOCK_DOCKER_LOG" "compose up" "S6 running Caddy untouched"
+  assert_eq ":80 {}" "$(cat "$work/opt/caddy/Caddyfile")" "S6 previous Caddyfile restored on disk"
+  pass "Scenario 6: invalid Caddy config fails the deploy and restores the previous one"
+}
+
+# ------------------------------------------------------------------------------
+# Scenario 7: script piped to 'bash -s' (as the workflow does) deploys every service
+# ------------------------------------------------------------------------------
+scenario_7() {
+  local work="$TMPDIR_BASE/s7"
+  create_stack_repo "$work"
+
+  export MOCK_DOCKER_LOG="$work/docker.log"
+  : > "$MOCK_DOCKER_LOG"
+
+  git clone -q "file://$work/remote.git" "$work/opt"
+  local before output
+  before="$(git -C "$work/seed" rev-parse HEAD)"
+
+  echo ":80 { respond ok }" > "$work/seed/caddy/Caddyfile"
+  echo "# v2" >> "$work/seed/vaultwarden/docker-compose.yml"
+  commit_all "$work/seed" "update caddy and vaultwarden"
+  git -C "$work/seed" push -q origin main
+
+  output="$(REPO_URL="file://$work/remote.git" \
+    STACK_DIR="$work/opt" \
+    PREV_COMMIT="$before" \
+    bash -s < "$DEPLOY_STACK")"
+
+  assert_file_contains "$MOCK_DOCKER_LOG" "$work/opt/caddy :: $CADDY_RECREATE" "S7 caddy recreated"
+  assert_file_contains "$MOCK_DOCKER_LOG" "$work/opt/vaultwarden :: docker compose up -d --build --remove-orphans" "S7 vaultwarden deployed after caddy"
+  if [[ "$output" != *"==> Deploy stack finished"* ]]; then
+    fail "S7 script did not run to the end"
+    return 1
+  fi
+  pass "Scenario 7: validation does not swallow the piped script or service list"
+}
+
+# ------------------------------------------------------------------------------
+# Scenario 8: FORCE_SERVICE=caddy also validates and recreates
+# ------------------------------------------------------------------------------
+scenario_8() {
+  local work="$TMPDIR_BASE/s8"
+  create_stack_repo "$work"
+
+  export MOCK_DOCKER_LOG="$work/docker.log"
+  : > "$MOCK_DOCKER_LOG"
+
+  git clone -q "file://$work/remote.git" "$work/opt"
+
+  REPO_URL="file://$work/remote.git" \
+  STACK_DIR="$work/opt" \
+  FORCE_SERVICE="caddy" \
+  bash "$DEPLOY_STACK"
+
+  local expected
+  expected="$(printf '%s\n%s' "$work/opt/caddy :: $CADDY_VALIDATE" "$work/opt/caddy :: $CADDY_RECREATE")"
+  assert_eq "$expected" "$(cat "$MOCK_DOCKER_LOG")" "S8 forced caddy validates, then recreates"
+  pass "Scenario 8: FORCE_SERVICE=caddy validates and recreates"
+}
+
 scenario_1
 scenario_2
 scenario_3
 scenario_4
 scenario_5
+scenario_6
+scenario_7
+scenario_8
 
 if [[ "$FAILURES" -gt 0 ]]; then
   echo "Total failures: $FAILURES" >&2

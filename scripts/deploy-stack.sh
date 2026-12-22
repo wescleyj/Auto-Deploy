@@ -62,6 +62,30 @@ elif [[ -n "$LOCAL_BEFORE" ]]; then
   BEFORE="$LOCAL_BEFORE"
 fi
 
+# Não usa "caddy reload": com o caddy-docker-proxy os sites vêm das labels, e o
+# Caddyfile só tem snippets, então o reload removeria todos os sites. Recriar o
+# container também refaz o bind mount do Caddyfile, que o git troca por outro inode.
+deploy_caddy() {
+  local svc_dir="$1"
+
+  echo "==> Validating caddy configuration"
+  # </dev/null: "compose run" consumiria o stdin, que é este script (bash -s).
+  if ! (cd "$svc_dir" && docker compose run --rm --build --no-deps -T caddy \
+      caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile </dev/null); then
+    echo "ERROR: caddy validation failed; the running container was not touched." >&2
+    # Sem isto, qualquer "compose up" posterior (ex.: backup) subiria a versão inválida.
+    if [[ -n "$LOCAL_BEFORE" ]] && git -C "$STACK_DIR" restore --source="$LOCAL_BEFORE" --staged --worktree -- caddy; then
+      echo "==> Restored caddy/ from $LOCAL_BEFORE" >&2
+    else
+      echo "WARNING: could not restore the previous caddy/ files." >&2
+    fi
+    return 1
+  fi
+
+  echo "==> Recreating caddy"
+  (cd "$svc_dir" && docker compose up -d --force-recreate --remove-orphans)
+}
+
 deploy_service() {
   local svc="$1"
   local svc_dir="$STACK_DIR/$svc"
@@ -76,24 +100,9 @@ deploy_service() {
     return 0
   fi
 
-  if [[ "$svc" == "caddy" && -n "$BEFORE" && -z "$FORCE_SERVICE" ]]; then
-    local caddy_files non_caddyfile=0 f
-    caddy_files="$(git -C "$STACK_DIR" diff --name-only "$BEFORE" HEAD -- "caddy/")"
-    while IFS= read -r f; do
-      [[ -z "$f" ]] && continue
-      if [[ "$f" != "caddy/Caddyfile" ]]; then
-        non_caddyfile=1
-        break
-      fi
-    done <<< "$caddy_files"
-
-    if [[ -n "$caddy_files" && "$non_caddyfile" -eq 0 ]]; then
-      echo "==> Reloading caddy (only caddy/Caddyfile changed)"
-      if (cd "$svc_dir" && docker compose exec -T caddy caddy reload --config /etc/caddy/Caddyfile); then
-        return 0
-      fi
-      echo "==> caddy reload failed, falling back to docker compose up -d"
-    fi
+  if [[ "$svc" == "caddy" ]]; then
+    deploy_caddy "$svc_dir"
+    return
   fi
 
   echo "==> Deploying service: $svc"
