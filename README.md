@@ -3,7 +3,7 @@
 Repositório central de **Reusable Workflows** do GitHub Actions para deploy automático na VPS sem precisar entrar via SSH a cada alteração.
 
 > **Por que este repositório precisa ser público?**  
-> Em contas pessoais do GitHub, Reusable Workflows (`workflow_call`) só podem ser chamados por outros repositórios (inclusive os seus **privados**) se o repositório central for **público**. Por isso, **não há nenhum IP, chave ou token hardcoded aqui** — tudo entra via secrets (`VPS_HOST` e `VPS_SSH_KEY`).
+> Em contas pessoais do GitHub, Reusable Workflows (`workflow_call`) só podem ser chamados por outros repositórios (inclusive os seus **privados**) se o repositório central for **público**. Por isso, **não há nenhum IP, chave ou token hardcoded aqui** — tudo entra via secrets (`VPS_HOST`, `VPS_SSH_KEY` e `VPS_HOST_KEY`).
 
 ---
 
@@ -19,6 +19,9 @@ Dois modos de deploy prontos:
 **Segurança na VPS:**
 - Os repositórios privados são clonados/atualizados usando o `GITHUB_TOKEN` temporário do GitHub Actions via `http.extraheader` — **nenhuma credencial Git é salva em `.git/config` ou no disco da VPS**.
 - Arquivos locais não rastreados (`.env`, `data/`) são preservados durante `git reset --hard`.
+- O deploy só conecta se a chave do servidor for a do secret `VPS_HOST_KEY`. Ela é pública, mas fica em secret porque permite achar o IP da VPS em buscadores como o Shodan.
+- Só um deploy roda por vez na VPS, de qualquer repositório: os demais esperam até 15 minutos.
+- Arquivos `.env.example` e `.md` não disparam deploy de serviço. Mudanças em `<serviço>/config/` recriam o container.
 - Porta SSH padrão: **`2222`** (usuário padrão: `ubuntu`).
 
 ---
@@ -73,8 +76,18 @@ labels:
 
 ---
 
+## Atualizar o que os repositórios usam
+
+Tudo é fixado por commit, então mudar a `main` daqui não afeta ninguém até a referência ser trocada:
+
+1. Commit com a mudança em `scripts/`.
+2. Commit nos workflows, com `ref:` apontando para o commit 1.
+3. Commit em `templates/` e, depois, nos repositórios que usam o deploy, com `uses: ...@<commit 2>`.
+
+---
+
 ## Testes locais
 
 ```bash
-bash tests/test_deploy.sh && bash tests/test_workflows.sh && bash tests/test_setup_repo.sh
+bash tests/test_ssh_exec.sh && bash tests/test_deploy.sh && bash tests/test_workflows.sh && bash tests/test_setup_repo.sh
 ```

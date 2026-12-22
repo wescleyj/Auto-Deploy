@@ -7,5 +7,8 @@ on:
 
 jobs:
   deploy:
-    uses: wescleyj/Auto-Deploy/.github/workflows/deploy-app.yml@main
-    secrets: inherit
+    uses: wescleyj/Auto-Deploy/.github/workflows/deploy-app.yml@4959ea266c6e66c5d60f04b761510fc55103360d
+    secrets:
+      VPS_HOST: ${{ secrets.VPS_HOST }}
+      VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+      VPS_HOST_KEY: ${{ secrets.VPS_HOST_KEY }}
