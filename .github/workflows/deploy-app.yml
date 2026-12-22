@@ -43,6 +43,9 @@ on:
         required: true
       VPS_SSH_KEY:
         required: true
+      VPS_HOST_KEY:
+        description: "Chave pública do servidor SSH: ssh-ed25519 AAAA..."
+        required: true
 
 permissions:
   contents: read
@@ -52,10 +55,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout deploy scripts
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: wescleyj/Auto-Deploy
-          ref: main
+          # Commit deste repositório com os scripts; tests/test_workflows.sh confere se está em dia
+          ref: 3c73fd7b9d99470d81e47b928de863a62816508a
+          persist-credentials: false
           sparse-checkout: scripts
           path: .auto-deploy
 
@@ -63,6 +68,7 @@ jobs:
         env:
           VPS_HOST: ${{ secrets.VPS_HOST }}
           VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_HOST_KEY: ${{ secrets.VPS_HOST_KEY }}
           SSH_USER: ${{ inputs.ssh_user }}
           SSH_PORT: ${{ inputs.ssh_port }}
           APP_NAME_INPUT: ${{ inputs.app_name }}
@@ -74,11 +80,6 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          SSH_KEY_FILE="$(mktemp)"
-          trap 'rm -f "$SSH_KEY_FILE"' EXIT
-          printf '%s\n' "$VPS_SSH_KEY" > "$SSH_KEY_FILE"
-          chmod 600 "$SSH_KEY_FILE"
-
           APP_NAME="${APP_NAME_INPUT:-${GITHUB_REPOSITORY#*/}}"
           APP_DIR="${APP_DIR_INPUT:-/opt/${APP_NAME}}"
 
@@ -90,7 +91,4 @@ jobs:
             printf 'export PRUNE_IMAGES=%q\n' "$PRUNE_IMAGES"
             printf 'export GITHUB_TOKEN=%q\n' "$GITHUB_TOKEN"
             cat .auto-deploy/scripts/deploy-app.sh
-          } | ssh -p "$SSH_PORT" -i "$SSH_KEY_FILE" \
-                -o StrictHostKeyChecking=accept-new \
-                -o BatchMode=yes \
-                "${SSH_USER}@${VPS_HOST}" 'bash -s'
+          } | bash .auto-deploy/scripts/ssh-exec.sh

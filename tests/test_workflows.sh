@@ -41,16 +41,31 @@ assert stack_wc["secrets"]["VPS_HOST"]["required"] is True, "deploy-stack.yml VP
 assert stack_wc["secrets"]["VPS_SSH_KEY"]["required"] is True, "deploy-stack.yml VPS_SSH_KEY must be required"
 print("PASS: .github/workflows/deploy-stack.yml valid")
 
+# Tudo fixado por SHA, com os scripts do commit apontado iguais aos atuais
+import subprocess
+sha_re = re.compile(r"^[^@]+@[0-9a-f]{40}$")
+for name, wf in (("deploy-app.yml", app_wf), ("deploy-stack.yml", stack_wf)):
+    trigger = wf.get(True) or wf.get("on")
+    assert trigger["workflow_call"]["secrets"]["VPS_HOST_KEY"]["required"] is True, f"{name} VPS_HOST_KEY must be required"
+    checkout, run = wf["jobs"]["deploy"]["steps"]
+    assert sha_re.match(checkout["uses"]), f"{name} actions must be pinned by SHA"
+    ref = checkout["with"]["ref"]
+    assert re.fullmatch(r"[0-9a-f]{40}", ref), f"{name} scripts must be pinned by SHA"
+    diff = subprocess.run(["git", "-C", root, "diff", "--quiet", ref, "--", "scripts"])
+    assert diff.returncode == 0, f"{name} pins scripts at {ref[:7]}, which differ from scripts/. Commit them, then update ref"
+    assert "accept-new" not in run["run"] and "ssh-exec.sh" in run["run"], f"{name} must use ssh-exec.sh"
+print("PASS: actions and scripts pinned by SHA and up to date")
+
 # 2. Validate templates
 tpl_app = load_yaml("templates/app/.github/workflows/deploy.yml")
-assert tpl_app["jobs"]["deploy"]["uses"] == "wescleyj/Auto-Deploy/.github/workflows/deploy-app.yml@main"
-assert tpl_app["jobs"]["deploy"]["secrets"] == "inherit"
+assert re.fullmatch(r"wescleyj/Auto-Deploy/\.github/workflows/deploy-app\.yml@[0-9a-f]{40}", tpl_app["jobs"]["deploy"]["uses"])
+assert set(tpl_app["jobs"]["deploy"]["secrets"]) == {"VPS_HOST", "VPS_SSH_KEY", "VPS_HOST_KEY"}
 print("PASS: templates/app/.github/workflows/deploy.yml valid")
 
 tpl_stack = load_yaml("templates/stack/.github/workflows/deploy.yml")
-assert tpl_stack["jobs"]["deploy"]["uses"] == "wescleyj/Auto-Deploy/.github/workflows/deploy-stack.yml@main"
+assert re.fullmatch(r"wescleyj/Auto-Deploy/\.github/workflows/deploy-stack\.yml@[0-9a-f]{40}", tpl_stack["jobs"]["deploy"]["uses"])
 assert tpl_stack["jobs"]["deploy"]["with"]["exclude_services"] == "portifolio"
-assert tpl_stack["jobs"]["deploy"]["secrets"] == "inherit"
+assert set(tpl_stack["jobs"]["deploy"]["secrets"]) == {"VPS_HOST", "VPS_SSH_KEY", "VPS_HOST_KEY"}
 tpl_stack_on = tpl_stack.get(True) or tpl_stack.get("on")
 assert "force_service" in tpl_stack_on["workflow_dispatch"]["inputs"]
 print("PASS: templates/stack/.github/workflows/deploy.yml valid")
