@@ -1,21 +1,21 @@
+# Live project: minor and patch updates come grouped; each major arrives as its own pull request.
 version: 2
-multi-ecosystem-groups:
-  weekly:
-    schedule:
-      interval: weekly
-
 updates:
   - package-ecosystem: docker
     directory: "/templates/caddy-docker-proxy"
-    ignore:
-      - dependency-name: "*"
-        update-types: ["version-update:semver-major"]
-    patterns: ["*"]
-    multi-ecosystem-group: weekly
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 10
+    groups:
+      minor-and-patch:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
   - package-ecosystem: github-actions
     directory: "/"
-    ignore:
-      - dependency-name: "*"
-        update-types: ["version-update:semver-major"]
-    patterns: ["*"]
-    multi-ecosystem-group: weekly
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 10
+    groups:
+      minor-and-patch:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
