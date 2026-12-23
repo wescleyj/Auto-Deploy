@@ -1,18 +1,21 @@
 version: 2
+multi-ecosystem-groups:
+  weekly:
+    schedule:
+      interval: weekly
+
 updates:
   - package-ecosystem: docker
     directory: "/templates/caddy-docker-proxy"
-    schedule:
-      interval: weekly
-    open-pull-requests-limit: 3
     ignore:
       - dependency-name: "*"
         update-types: ["version-update:semver-major"]
+    patterns: ["*"]
+    multi-ecosystem-group: weekly
   - package-ecosystem: github-actions
     directory: "/"
-    schedule:
-      interval: weekly
-    open-pull-requests-limit: 3
     ignore:
       - dependency-name: "*"
         update-types: ["version-update:semver-major"]
+    patterns: ["*"]
+    multi-ecosystem-group: weekly
