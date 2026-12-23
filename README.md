@@ -91,3 +91,7 @@ Tudo é fixado por commit, então mudar a `main` daqui não afeta ninguém até 
 ```bash
 bash tests/test_ssh_exec.sh && bash tests/test_deploy.sh && bash tests/test_workflows.sh && bash tests/test_setup_repo.sh
 ```
+
+## Autor
+
+Wescley Júnior — [wescley.dev](https://wescley.dev)
