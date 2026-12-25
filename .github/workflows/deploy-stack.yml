@@ -17,7 +17,7 @@ on:
         description: "Serviços ignorados (separados por vírgula)"
         type: string
         required: false
-        default: "portifolio"
+        default: "portfolio"
       force_service:
         description: "Forçar deploy de um serviço específico ou 'all'"
         type: string
@@ -54,7 +54,7 @@ jobs:
         with:
           repository: wescleyj/Auto-Deploy
           # Commit deste repositório com os scripts; tests/test_workflows.sh confere se está em dia
-          ref: 3c73fd7b9d99470d81e47b928de863a62816508a
+          ref: 5a83013d5cee7eaf0f347fee3d7593a68ae34a0a
           persist-credentials: false
           sparse-checkout: scripts
           path: .auto-deploy

@@ -13,8 +13,8 @@ Dois modos de deploy prontos:
 
 | Modo | Workflow | Uso ideal |
 |---|---|---|
-| **App** | `.github/workflows/deploy-app.yml` | Projetos isolados em `/opt/<repo>` (ex.: `portifolio` e apps futuros). Faz clone/pull e `docker compose up -d --build --remove-orphans`. |
-| **Stack** | `.github/workflows/deploy-stack.yml` | Monorepo `vps-infra` em `/opt`. Detecta via `git diff` apenas as subpastas alteradas, ignora `exclude_services` (padrão: `portifolio`) e, quando `caddy/` muda, valida o Caddyfile (com um site de teste que importa `protected_config`, para checar também os snippets) e recria o container do Caddy (sem `caddy reload`, que removeria os sites vindos das labels). Se a validação falhar, o deploy falha, o Caddy em execução não é tocado e a última pasta `caddy/` que funcionou é restaurada. Um serviço que falha não impede os demais: o deploy termina com erro, lista o que falhou e tenta de novo no próximo push. |
+| **App** | `.github/workflows/deploy-app.yml` | Projetos isolados em `/opt/<repo>` (ex.: `portfolio` e apps futuros). Faz clone/pull e `docker compose up -d --build --remove-orphans`. |
+| **Stack** | `.github/workflows/deploy-stack.yml` | Monorepo `vps-infra` em `/opt`. Detecta via `git diff` apenas as subpastas alteradas, ignora `exclude_services` (padrão: `portfolio`) e, quando `caddy/` muda, valida o Caddyfile (com um site de teste que importa `protected_config`, para checar também os snippets) e recria o container do Caddy (sem `caddy reload`, que removeria os sites vindos das labels). Se a validação falhar, o deploy falha, o Caddy em execução não é tocado e a última pasta `caddy/` que funcionou é restaurada. Um serviço que falha não impede os demais: o deploy termina com erro, lista o que falhou e tenta de novo no próximo push. |
 
 **Segurança na VPS:**
 - Os repositórios privados são clonados/atualizados usando o `GITHUB_TOKEN` temporário do GitHub Actions via `http.extraheader` — **nenhuma credencial Git é salva em `.git/config` ou no disco da VPS**.
@@ -41,7 +41,7 @@ Dois modos de deploy prontos:
 
 ---
 
-## 2. Ativar em um App novo (ou no `portifolio`)
+## 2. Ativar em um App novo (ou no `portfolio`)
 
 1. Copie `templates/app/.github/workflows/deploy.yml` para `.github/workflows/deploy.yml` no repositório do projeto (e, se for projeto novo, copie também `templates/app/docker-compose.yml` e `templates/app/.env.example`).
 2. Cadastre os secrets em 1 comando usando o `gh` CLI:
@@ -55,7 +55,7 @@ Dois modos de deploy prontos:
 
 ## 3. Ativar no monorepo `vps-infra` (modo Stack)
 
-1. Copie `templates/stack/.github/workflows/deploy.yml` para `.github/workflows/deploy.yml` no `vps-infra` (ele já vem com `exclude_services: portifolio` e botão manual `workflow_dispatch` com `force_service`).
+1. Copie `templates/stack/.github/workflows/deploy.yml` para `.github/workflows/deploy.yml` no `vps-infra` (ele já vem com `exclude_services: portfolio` e botão manual `workflow_dispatch` com `force_service`).
 2. Cadastre os secrets:
    ```bash
    ./scripts/setup-repo.sh wescleyj/vps-infra <IP_DA_VPS> ~/.ssh/github_deploy

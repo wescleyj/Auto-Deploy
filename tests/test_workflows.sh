@@ -36,7 +36,7 @@ assert isinstance(stack_on, dict) and "workflow_call" in stack_on, "deploy-stack
 stack_wc = stack_on["workflow_call"]
 assert stack_wc["inputs"]["ssh_user"]["default"] == "ubuntu", "deploy-stack.yml ssh_user default must be ubuntu"
 assert stack_wc["inputs"]["ssh_port"]["default"] == 2222, "deploy-stack.yml ssh_port default must be 2222"
-assert stack_wc["inputs"]["exclude_services"]["default"] == "portifolio", "deploy-stack.yml exclude_services default must be portifolio"
+assert stack_wc["inputs"]["exclude_services"]["default"] == "portfolio", "deploy-stack.yml exclude_services default must be portfolio"
 assert stack_wc["secrets"]["VPS_HOST"]["required"] is True, "deploy-stack.yml VPS_HOST must be required"
 assert stack_wc["secrets"]["VPS_SSH_KEY"]["required"] is True, "deploy-stack.yml VPS_SSH_KEY must be required"
 print("PASS: .github/workflows/deploy-stack.yml valid")
@@ -64,7 +64,7 @@ print("PASS: templates/app/.github/workflows/deploy.yml valid")
 
 tpl_stack = load_yaml("templates/stack/.github/workflows/deploy.yml")
 assert re.fullmatch(r"wescleyj/Auto-Deploy/\.github/workflows/deploy-stack\.yml@[0-9a-f]{40}", tpl_stack["jobs"]["deploy"]["uses"])
-assert tpl_stack["jobs"]["deploy"]["with"]["exclude_services"] == "portifolio"
+assert tpl_stack["jobs"]["deploy"]["with"]["exclude_services"] == "portfolio"
 assert set(tpl_stack["jobs"]["deploy"]["secrets"]) == {"VPS_HOST", "VPS_SSH_KEY", "VPS_HOST_KEY"}
 tpl_stack_on = tpl_stack.get(True) or tpl_stack.get("on")
 assert "force_service" in tpl_stack_on["workflow_dispatch"]["inputs"]
