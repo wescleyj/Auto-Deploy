@@ -2,13 +2,13 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Construir um repositório público reutilizável (`wescleyj/Auto-Deploy`) que oferece dois modos de CI/CD via GitHub Actions Reusable Workflows — `app` (para aplicações isoladas, como `portifolio` e projetos futuros) e `stack` (para o monorepo `vps-infra`, atualizando apenas os serviços alterados) — com zero credenciais persistentes na VPS, rede externa `caddy-network` e templates prontos.
+**Goal:** Construir um repositório público reutilizável (`wescleyj/Auto-Deploy`) que oferece dois modos de CI/CD via GitHub Actions Reusable Workflows — `app` (para aplicações isoladas, como `portfolio` e projetos futuros) e `stack` (para o monorepo `vps-infra`, atualizando apenas os serviços alterados) — com zero credenciais persistentes na VPS, rede externa `caddy-network` e templates prontos.
 
 **Architecture:** Toda a lógica de deploy em bash fica isolada em `scripts/deploy-app.sh` e `scripts/deploy-stack.sh` para poder ser testada localmente com TDD usando repositórios Git temporários e mocks de `docker`. Os Reusable Workflows (`.github/workflows/deploy-app.yml` e `.github/workflows/deploy-stack.yml`) executam esses scripts via SSH usando `VPS_HOST` e `VPS_SSH_KEY` e passam o `GITHUB_TOKEN` transitório apenas via `http.extraheader` durante o `git clone`/`git fetch`. A pasta `templates/` fornece os arquivos prontos para copiar para novos projetos (`app`), para o `vps-infra` (`stack`) e para o `caddy-docker-proxy` (`Dockerfile` com `xcaddy` mantendo Cloudflare + CrowdSec).
 
 **Tech Stack:** GitHub Actions (`workflow_call`), Bash (`set -euo pipefail`), Docker Compose v2, `git`, `base64`, `gh` CLI (para `setup-repo.sh`), Python 3 (apenas para validação YAML nos testes se `PyYAML` estiver disponível).
 
-**Spec:** Alinhamento da conversa atual (2026-12-19) — repositório público `wescleyj/Auto-Deploy` com modos `app` e `stack`, rede `caddy-network`, SSH `ubuntu:2222`, `portifolio` excluído do modo `stack`.
+**Spec:** Alinhamento da conversa atual (2026-12-19) — repositório público `wescleyj/Auto-Deploy` com modos `app` e `stack`, rede `caddy-network`, SSH `ubuntu:2222`, `portfolio` excluído do modo `stack`.
 
 ## Global Constraints
 
@@ -16,13 +16,13 @@
 - Rede Docker externa padrão: `caddy-network` (containers não expõem portas no host).
 - Usuário SSH padrão `ubuntu`, porta padrão `2222` (ambos sobrescrevíveis via inputs/secrets).
 - Autenticação Git na VPS via `GITHUB_TOKEN` transitório (`GIT_ASKPASS` / `http.extraheader`), sem gravar credenciais em `.git/config` ou no disco da VPS.
-- Modo `stack` deve suportar `exclude_services` (padrão `portifolio`) para que apps hospedados em `/opt` com repositório próprio não sejam tocados pelo deploy do monorepo `vps-infra`.
+- Modo `stack` deve suportar `exclude_services` (padrão `portfolio`) para que apps hospedados em `/opt` com repositório próprio não sejam tocados pelo deploy do monorepo `vps-infra`.
 - Compatível com Linux ARM64 (Oracle Cloud Ubuntu 26.04) e bash padrão (sem dependências extras além de `git`, `docker`, `base64`).
 
 ## Review Focus
 
 1. Primeiro deploy de repo privado sem diretório prévio na VPS: clone automático usando token transitório sem vazar o token no `.git/config` — coberto em `tests/test_deploy.sh` (Task 1).
-2. Push no monorepo `vps-infra` alterando apenas `README.md` ou `portifolio/`: nenhum serviço deve ser reiniciado e `portifolio` respeita `exclude_services` — coberto em `tests/test_deploy.sh` (Task 1).
+2. Push no monorepo `vps-infra` alterando apenas `README.md` ou `portfolio/`: nenhum serviço deve ser reiniciado e `portfolio` respeita `exclude_services` — coberto em `tests/test_deploy.sh` (Task 1).
 3. Preservação de arquivos locais não rastreados (`.env`, `data/`) durante `git reset --hard` — coberto em `tests/test_deploy.sh` (Task 1).
 4. Alteração apenas no `caddy/Caddyfile`: deve recarregar o Caddy sem derrubar outros serviços (como Vaultwarden/Authentik) — coberto em `tests/test_deploy.sh` (Task 1).
 5. `setup-repo.sh` chamado sem argumentos obrigatórios ou com arquivo de chave inexistente: falha clara antes de chamar `gh` — coberto em `tests/test_setup_repo.sh` (Task 4).
@@ -39,12 +39,12 @@
 **Interfaces:**
 - Produces:
   - `scripts/deploy-app.sh` — lê env vars `REPO_URL`, `BRANCH` (default `main`), `APP_DIR`, `COMPOSE_FILE` (default `docker-compose.yml`), `GITHUB_TOKEN` (opcional), `PRUNE_IMAGES` (default `false`); faz clone (se `APP_DIR/.git` não existir) ou `git fetch` + `git reset --hard origin/<BRANCH>` com `http.extraheader` transitório quando `GITHUB_TOKEN` estiver definido, e executa `docker compose -f <COMPOSE_FILE> up -d --build --remove-orphans`.
-  - `scripts/deploy-stack.sh` — lê env vars `REPO_URL`, `BRANCH` (default `main`), `STACK_DIR`, `EXCLUDE_SERVICES` (default `portifolio`, separado por vírgula), `PREV_COMMIT` (opcional), `GITHUB_TOKEN` (opcional); atualiza o clone preservando `.env` e `data/`, identifica subpastas alteradas via `git diff --name-only <PREV_COMMIT> HEAD`, ignora arquivos na raiz e serviços em `EXCLUDE_SERVICES`, recarrega o Caddy (`docker compose exec caddy caddy reload --config /etc/caddy/Caddyfile` com fallback para `up -d`) quando apenas `caddy/Caddyfile` mudar, e executa `docker compose up -d --build --remove-orphans` apenas nas demais subpastas com `docker-compose.yml`.
+  - `scripts/deploy-stack.sh` — lê env vars `REPO_URL`, `BRANCH` (default `main`), `STACK_DIR`, `EXCLUDE_SERVICES` (default `portfolio`, separado por vírgula), `PREV_COMMIT` (opcional), `GITHUB_TOKEN` (opcional); atualiza o clone preservando `.env` e `data/`, identifica subpastas alteradas via `git diff --name-only <PREV_COMMIT> HEAD`, ignora arquivos na raiz e serviços em `EXCLUDE_SERVICES`, recarrega o Caddy (`docker compose exec caddy caddy reload --config /etc/caddy/Caddyfile` com fallback para `up -d`) quando apenas `caddy/Caddyfile` mudar, e executa `docker compose up -d --build --remove-orphans` apenas nas demais subpastas com `docker-compose.yml`.
 
 - [ ] **Step 1: Write the failing test suite `tests/test_deploy.sh`**
   - Cenário 1: primeiro deploy em `APP_DIR` inexistente clona `origin/main`, executa `docker compose -f docker-compose.yml up -d --build --remove-orphans`, e não grava `GITHUB_TOKEN` em `.git/config`.
   - Cenário 2: deploy subsequente em `APP_DIR` preserva `.env` e `data/keep.txt` (não rastreados) após `git reset --hard` e atualiza arquivo rastreado.
-  - Cenário 3: `deploy-stack.sh` com alteração apenas em `README.md` e `portifolio/docker-compose.yml` não executa `docker compose` em nenhum serviço.
+  - Cenário 3: `deploy-stack.sh` com alteração apenas em `README.md` e `portfolio/docker-compose.yml` não executa `docker compose` em nenhum serviço.
   - Cenário 4: `deploy-stack.sh` com alteração apenas em `caddy/Caddyfile` recarrega o Caddy sem tocar em `vaultwarden/` ou `authentik/`.
   - Cenário 5: `deploy-stack.sh` com alteração em `homepage/config/settings.yaml` roda `docker compose up -d --build --remove-orphans` somente em `homepage/`.
 
@@ -80,7 +80,7 @@
     - secrets: `VPS_HOST` (required), `VPS_SSH_KEY` (required).
     - permissions: `contents: read`.
   - `.github/workflows/deploy-stack.yml` (`on: workflow_call`):
-    - inputs: `stack_dir` (string, optional, default `"/opt"`), `branch` (string, optional, default `"main"`), `exclude_services` (string, optional, default `"portifolio"`), `ssh_user` (string, optional, default `"ubuntu"`), `ssh_port` (number, optional, default `2222`).
+    - inputs: `stack_dir` (string, optional, default `"/opt"`), `branch` (string, optional, default `"main"`), `exclude_services` (string, optional, default `"portfolio"`), `ssh_user` (string, optional, default `"ubuntu"`), `ssh_port` (number, optional, default `2222`).
     - secrets: `VPS_HOST` (required), `VPS_SSH_KEY` (required).
     - permissions: `contents: read`.
 
@@ -115,7 +115,7 @@
 
 **Interfaces:**
 - Consumes: workflows definidos na Task 2 (`wescleyj/Auto-Deploy/.github/workflows/deploy-app.yml@main` e `deploy-stack.yml@main`).
-- Produces: templates prontos para copiar para `portifolio`, novos apps, `vps-infra` e `caddy`.
+- Produces: templates prontos para copiar para `portfolio`, novos apps, `vps-infra` e `caddy`.
 
 - [ ] **Step 1: Extend `tests/test_workflows.sh` with template & compose checks**
   - Validar YAML de `templates/app/.github/workflows/deploy.yml`, `templates/stack/.github/workflows/deploy.yml` e `docker compose -f templates/app/docker-compose.yml config` (verificando rede externa `caddy-network` e zero portas publicadas no host).
@@ -128,7 +128,7 @@
   - `templates/app/.github/workflows/deploy.yml`: ~10 linhas chamando `wescleyj/Auto-Deploy/.github/workflows/deploy-app.yml@main` com `secrets: inherit`.
   - `templates/app/docker-compose.yml`: serviço sem `ports:`, `restart: unless-stopped`, conectado à rede externa `caddy-network` e bloco de `labels` do `caddy-docker-proxy` comentado (pronto para ativar quando migrar o Caddy).
   - `templates/app/.env.example`: variáveis básicas de exemplo.
-  - `templates/stack/.github/workflows/deploy.yml`: ~12 linhas chamando `wescleyj/Auto-Deploy/.github/workflows/deploy-stack.yml@main` com `exclude_services: portifolio` e `secrets: inherit`.
+  - `templates/stack/.github/workflows/deploy.yml`: ~12 linhas chamando `wescleyj/Auto-Deploy/.github/workflows/deploy-stack.yml@main` com `exclude_services: portfolio` e `secrets: inherit`.
   - `templates/caddy-docker-proxy/Dockerfile`: baseado no `caddy/Dockerfile` atual do usuário (`cloudflare`, `caddy-cloudflare-ip`, `caddy-crowdsec-bouncer/http`) + `github.com/lucaslorentz/caddy-docker-proxy/v2`.
 
 - [ ] **Step 4: Run test to verify it passes**
@@ -182,8 +182,8 @@
 - [ ] **Step 2: Create `README.md`**
   - Guia direto em PT-BR com:
     1. Setup único na VPS (rede `caddy-network`, chave SSH de deploy adicionada em `~/.ssh/authorized_keys`).
-    2. Como ativar em um **app novo ou no `portifolio`** (copiar `templates/app/` + rodar `scripts/setup-repo.sh`).
-    3. Como ativar no **`vps-infra`** (copiar `templates/stack/.github/workflows/deploy.yml` + `exclude_services: portifolio`).
+    2. Como ativar em um **app novo ou no `portfolio`** (copiar `templates/app/` + rodar `scripts/setup-repo.sh`).
+    3. Como ativar no **`vps-infra`** (copiar `templates/stack/.github/workflows/deploy.yml` + `exclude_services: portfolio`).
     4. Como migrar para **`caddy-docker-proxy`** usando `templates/caddy-docker-proxy/Dockerfile` sem perder Cloudflare nem CrowdSec.
 
 - [ ] **Step 3: Run full verification suite**

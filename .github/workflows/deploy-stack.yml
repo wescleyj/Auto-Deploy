@@ -17,7 +17,7 @@ on:
         description: "Serviços ignorados (separados por vírgula)"
         type: string
         required: false
-        default: "portifolio"
+        default: "portfolio"
       force_service:
         description: "Forçar deploy de um serviço específico ou 'all'"
         type: string

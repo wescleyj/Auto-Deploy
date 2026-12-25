@@ -16,7 +16,7 @@ jobs:
     uses: wescleyj/Auto-Deploy/.github/workflows/deploy-stack.yml@4959ea266c6e66c5d60f04b761510fc55103360d
     with:
       stack_dir: /opt
-      exclude_services: portifolio
+      exclude_services: portfolio
       force_service: ${{ inputs.force_service || '' }}
     secrets:
       VPS_HOST: ${{ secrets.VPS_HOST }}

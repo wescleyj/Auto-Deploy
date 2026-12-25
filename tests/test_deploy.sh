@@ -148,7 +148,7 @@ create_stack_repo() {
   git init -b main "$work/seed" >/dev/null 2>&1
   printf "*.env\n**/data/\n" > "$work/seed/.gitignore"
   echo "# infra" > "$work/seed/README.md"
-  for svc in caddy vaultwarden authentik homepage portifolio; do
+  for svc in caddy vaultwarden authentik homepage portfolio; do
     mkdir -p "$work/seed/$svc"
     echo "services: {}" > "$work/seed/$svc/docker-compose.yml"
   done
@@ -161,7 +161,7 @@ create_stack_repo() {
 }
 
 # ------------------------------------------------------------------------------
-# Scenario 3: deploy-stack ignores README.md and excluded portifolio/
+# Scenario 3: deploy-stack ignores README.md and excluded portfolio/
 # ------------------------------------------------------------------------------
 scenario_3() {
   local work="$TMPDIR_BASE/s3"
@@ -175,13 +175,13 @@ scenario_3() {
   before="$(git -C "$work/seed" rev-parse HEAD)"
 
   echo "updated docs" >> "$work/seed/README.md"
-  echo "# touch portifolio" >> "$work/seed/portifolio/docker-compose.yml"
+  echo "# touch portfolio" >> "$work/seed/portfolio/docker-compose.yml"
   commit_all "$work/seed" "docs and excluded app"
   git -C "$work/seed" push -q origin main
 
   REPO_URL="file://$work/remote.git" \
   STACK_DIR="$work/opt" \
-  EXCLUDE_SERVICES="portifolio" \
+  EXCLUDE_SERVICES="portfolio" \
   PREV_COMMIT="$before" \
   bash "$DEPLOY_STACK"
 
@@ -189,7 +189,7 @@ scenario_3() {
     fail "S3 expected no docker calls, got: $(cat "$MOCK_DOCKER_LOG")"
     return 1
   fi
-  pass "Scenario 3: deploy-stack ignores README.md and portifolio/"
+  pass "Scenario 3: deploy-stack ignores README.md and portfolio/"
 }
 
 CADDY_VALIDATE="docker compose run --rm --build --no-deps -T caddy sh -c cat /etc/caddy/Caddyfile - > /tmp/validate.Caddyfile && caddy validate --config /tmp/validate.Caddyfile --adapter caddyfile"
@@ -215,7 +215,7 @@ scenario_4() {
 
   REPO_URL="file://$work/remote.git" \
   STACK_DIR="$work/opt" \
-  EXCLUDE_SERVICES="portifolio" \
+  EXCLUDE_SERVICES="portfolio" \
   PREV_COMMIT="$before" \
   bash "$DEPLOY_STACK"
 
@@ -245,7 +245,7 @@ scenario_5() {
 
   REPO_URL="file://$work/remote.git" \
   STACK_DIR="$work/opt" \
-  EXCLUDE_SERVICES="portifolio" \
+  EXCLUDE_SERVICES="portfolio" \
   PREV_COMMIT="$before" \
   bash "$DEPLOY_STACK"
 
@@ -256,7 +256,7 @@ scenario_5() {
   : > "$MOCK_DOCKER_LOG"
   REPO_URL="file://$work/remote.git" \
   STACK_DIR="$work/opt" \
-  EXCLUDE_SERVICES="portifolio" \
+  EXCLUDE_SERVICES="portfolio" \
   FORCE_SERVICE="vaultwarden" \
   bash "$DEPLOY_STACK"
 
